@@ -129,20 +129,35 @@ def bond_type(code: str) -> str:
 
 
 def parse_id_number(val) -> float:
-    """Handle both Indonesian (8,375 → 8.375) and standard (8.375) formats."""
+    """
+    Handle Indonesian number format and strip % signs.
+    Indonesian: 8,375 → 8.375 (comma is decimal), 1.234,56 → 1234.56
+    Also strips trailing % so '6,375%' → 6.375
+    Sanity-clamps coupon/price values: coupon in [0,30], price in [0,200].
+    """
     s = str(val).strip().replace("\xa0", "").replace(" ", "")
-    if s in ("", "-", "N/A", "nan"):
+    if s in ("", "-", "N/A", "nan", "None"):
         return np.nan
+    # Strip % suffix
+    s = s.rstrip("%")
     if "." in s and "," in s:
+        # Both separators: assume ID format 1.234,56 → 1234.56
         s = s.replace(".", "").replace(",", ".")
     elif "," in s:
         parts = s.split(",")
         if len(parts) == 2 and len(parts[1]) <= 3:
+            # Decimal comma: 8,375 → 8.375
             s = s.replace(",", ".")
         else:
+            # Thousands comma: 1,234 → 1234
             s = s.replace(",", "")
     try:
-        return float(s)
+        v = float(s)
+        # Sanity check: coupons/prices should never be > 200
+        # If > 200, likely a parse error (e.g. 6375 instead of 6.375)
+        if v > 200:
+            return np.nan
+        return v
     except ValueError:
         return np.nan
 
@@ -256,12 +271,22 @@ def fetch_live() -> tuple:
             if col in df.columns:
                 df[col] = df[col].astype(str).apply(parse_id_number)
 
+        # Ensure ytm column always exists (BCA live table may omit it)
+        if "ytm" not in df.columns:
+            df["ytm"] = np.nan
+
         df["code"] = (df["name"].astype(str)
                       .str.extract(r"((?:FR|ORI)\w+)", expand=False)
                       .fillna(df["name"].astype(str).str.strip().str[:12]))
         df["type"]   = df["code"].apply(bond_type)
         df["source"] = "live"
-        df = df.dropna(subset=["coupon","price_buy","price_sell"]).reset_index(drop=True)
+
+        # Drop rows where coupon or prices look malformed
+        df = df.dropna(subset=["coupon","price_buy","price_sell"])
+        df = df[df["coupon"].between(0.1, 30)]        # valid coupon range %
+        df = df[df["price_buy"].between(50, 200)]     # valid price range
+        df = df[df["price_sell"].between(50, 200)]
+        df = df.reset_index(drop=True)
 
         if df.empty:
             return snapshot_df(), "Fetched page but found no usable rows. Using snapshot."
@@ -561,7 +586,10 @@ def main():
     if sort_by == "Coupon (high→low)":
         df = df.sort_values("coupon", ascending=False)
     elif sort_by == "YTM (high→low)":
-        df = df.sort_values("ytm", ascending=False)
+        if "ytm" in df.columns:
+            df = df.sort_values("ytm", ascending=False)
+        else:
+            df = df.sort_values("coupon", ascending=False)
     elif sort_by == "Due date (soon→late)":
         df["_due"] = pd.to_datetime(df["due_date"], errors="coerce")
         df = df.sort_values("_due")
@@ -584,7 +612,10 @@ def main():
     with k2: st.metric("Viable Pairs", f"{n_viable}",
                         delta=f"of {n_total} in heatmap")
     with k3: st.metric("Avg Coupon",  f"{df['coupon'].mean():.3f}%")
-    with k4: st.metric("Avg YTM",     f"{df['ytm'].mean():.2f}%")
+    ytm_col = df["ytm"] if "ytm" in df.columns else pd.Series(dtype=float)
+    ytm_mean = ytm_col.dropna()
+    with k4: st.metric("Avg YTM",
+                        f"{ytm_mean.mean():.2f}%" if not ytm_mean.empty else "N/A")
     with k5:
         best = viable_df.sum(axis=0).idxmax() if n_viable > 0 else "—"
         st.metric("Best Destination", best, delta="most inbound switches")
@@ -658,7 +689,10 @@ def main():
                     "Due (D)":       d.get("due_date",""),
                     "Coupon Gain":   round(d["coupon"] - o["coupon"], 3),
                     "Price Room":    round(o["price_sell"] - d["price_buy"], 2),
-                    "YTM Δ":         round(d["ytm"] - o["ytm"], 2),
+                    "YTM Δ": round(
+                        (d.get("ytm", np.nan) or np.nan) -
+                        (o.get("ytm", np.nan) or np.nan), 2
+                    ),
                 })
 
     if pair_rows:
@@ -690,8 +724,10 @@ def main():
     # ── Full bond table ───────────────────────────────────────────────────────────
     st.markdown("---")
     with st.expander("📋  Full Bond Table", expanded=False):
-        disp = (df[["code","type","source","due_date","coupon",
-                     "price_buy","price_sell","ytm"]]
+        cols_avail = ["code","type","source","due_date","coupon",
+                      "price_buy","price_sell"]
+        if "ytm" in df.columns: cols_avail.append("ytm")
+        disp = (df[cols_avail]
                 .sort_values(["type","coupon"], ascending=[True,False])
                 .reset_index(drop=True))
         disp.index += 1
@@ -704,8 +740,12 @@ def main():
         st.dataframe(
             disp.style
                 .applymap(src_style, subset=["Source"])
-                .format({"Coupon %":"{:.3f}","Buy Price":"{:.2f}",
-                          "Sell Price":"{:.2f}","YTM %":"{:.2f}"}),
+                .format({k: v for k, v in {
+                    "Coupon %": "{:.3f}",
+                    "Buy Price": "{:.2f}",
+                    "Sell Price": "{:.2f}",
+                    "YTM %": "{:.2f}",
+                }.items() if k in disp.columns}),
             use_container_width=True, height=500)
 
     st.markdown("""
