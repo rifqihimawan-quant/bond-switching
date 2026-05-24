@@ -11,6 +11,11 @@ DATA INTEGRITY NOTE
 """
 
 import io, re, json, requests
+try:
+    from streamlit_autorefresh import st_autorefresh
+    HAS_AUTOREFRESH = True
+except ImportError:
+    HAS_AUTOREFRESH = False
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -166,51 +171,53 @@ def parse_id_number(val) -> float:
 # VERIFIED FR/ORI FALLBACK  (from BCA page fetched 22 May 2026)
 # Only prices that were directly read from bca.co.id are included.
 # ─────────────────────────────────────────────────────────────────────────────
+# Snapshot verified from bca.co.id on 24 May 2026 — used as fallback only
+# when live fetch fails. Live fetch is always attempted first.
 FR_ORI_SNAPSHOT = [
-    # code          due_date       coupon  buy     sell    ytm
-    ("FR0056", "15 Sep 2026",  8.375, 101.10, 100.30, 4.82),
-    ("FR0059", "15 May 2027",  7.000, 101.10, 100.30, 5.83),
-    ("FR0064", "15 May 2028",  6.125,  99.75,  98.95, 6.26),
-    ("FR0065", "15 May 2033",  6.625, 100.05,  98.95, 6.62),
-    ("FR0068", "15 Mar 2034",  8.375, 109.90, 108.80, 6.72),
-    ("FR0072", "15 May 2036",  8.250, 110.65, 109.55, 6.77),
-    ("FR0073", "15 May 2031",  8.750, 108.80, 108.00, 6.65),
+    # code         due_date        coupon   buy     sell    ytm
+    ("FR0056", "15 Sep 2026",  8.375, 100.95, 100.15, 5.12),
+    ("FR0059", "15 May 2027",  7.000, 100.90, 100.10, 6.03),
+    ("FR0064", "15 May 2028",  6.125,  99.35,  98.55, 6.48),
+    ("FR0065", "15 May 2033",  6.625,  99.45,  98.35, 6.72),
+    ("FR0068", "15 Mar 2034",  8.375, 109.45, 108.35, 6.79),
+    ("FR0072", "15 May 2036",  8.250, 110.30, 109.20, 6.81),
+    ("FR0073", "15 May 2031",  8.750, 109.15, 108.35, 6.56),
     ("FR0074", "15 Aug 2032",  7.500, 104.30, 103.20, 6.64),
-    ("FR0075", "15 May 2038",  7.500, 105.40, 103.90, 6.83),
-    ("FR0076", "15 May 2048",  7.375, 105.70, 104.20, 6.87),
-    ("FR0078", "15 May 2029",  8.250, 105.40, 104.60, 6.24),
-    ("FR0079", "15 Apr 2039",  8.375, 112.80, 111.30, 6.86),
-    ("FR0080", "15 Jun 2035",  7.500, 105.70, 104.60, 6.65),
-    ("FR0082", "15 Sep 2030",  7.000, 101.75, 100.95, 6.53),
-    ("FR0083", "15 Apr 2040",  7.500, 105.55, 104.05, 6.87),
-    ("FR0085", "15 Apr 2031",  7.750, 104.45, 103.65, 6.67),
+    ("FR0075", "15 May 2038",  7.500, 104.65, 103.15, 6.92),
+    ("FR0076", "15 May 2048",  7.375, 105.80, 104.20, 6.86),
+    ("FR0078", "15 May 2029",  8.250, 104.75, 103.95, 6.47),
+    ("FR0079", "15 Apr 2039",  8.375, 112.45, 110.95, 6.90),
+    ("FR0080", "15 Jun 2035",  7.500, 104.95, 103.85, 6.76),
+    ("FR0082", "15 Sep 2030",  7.000, 101.50, 100.70, 6.59),
+    ("FR0083", "15 Apr 2040",  7.500, 105.70, 104.20, 6.86),
+    ("FR0085", "15 Apr 2031",  7.750, 104.40, 103.60, 6.68),
     ("FR0086", "15 Apr 2026",  5.500, 100.30,  99.50, 1.69),
-    ("FR0087", "15 Feb 2031",  6.500,  99.30,  98.50, 6.67),
-    ("FR0088", "15 Jun 2036",  6.250,  96.30,  95.20, 6.76),
-    ("FR0089", "15 Aug 2051",  6.875, 100.10,  98.60, 6.87),
-    ("FR0090", "15 Apr 2027",  5.125,  99.40,  98.60, 5.81),
-    ("FR0091", "15 Apr 2032",  6.375,  98.65,  97.55, 6.65),
-    ("FR0092", "15 Jun 2042",  7.125, 102.45, 100.95, 6.87),
-    ("FR0093", "15 Jul 2037",  6.375,  96.80,  95.30, 6.79),
-    ("FR0095", "15 Aug 2028",  6.375, 100.60,  99.80, 6.08),
-    ("FR0096", "15 Feb 2033",  7.000, 102.05, 100.95, 6.62),
-    ("FR0097", "15 Jun 2043",  7.125, 102.50, 101.00, 6.87),
-    ("FR0098", "15 Jun 2038",  7.125, 102.40, 100.90, 6.83),
-    ("FR0100", "15 Feb 2034",  6.625,  99.20,  98.10, 6.76),
-    ("FR0101", "15 Apr 2029",  6.875, 101.35, 100.55, 6.36),
-    ("FR0102", "15 Jul 2054",  6.875, 100.30,  98.80, 6.85),
-    ("FR0103", "15 Jul 2035",  6.750,  99.85,  98.75, 6.77),
-    ("FR0104", "15 Jul 2030",  6.500,  99.60,  98.80, 6.61),
-    ("FR0106", "15 Aug 2040",  7.125, 102.30, 101.40, 6.87),
-    ("FR0107", "15 Aug 2045",  7.125, 103.05, 102.15, 6.84),
-    ("FR0108", "15 Apr 2036",  6.500,  98.00,  97.40, 6.78),
-    ("FR0109", "15 Mar 2031",  5.875,  96.75,  96.15, 6.67),
-    ("ORI023T3", "15 Jul 2026", 5.900, 100.40,  99.40, 3.28),
-    ("ORI023T6", "15 Jul 2029", 6.100,  99.70,  98.70, 6.20),
-    ("ORI024T3", "15 Oct 2026", 6.100, 100.55,  99.55, 4.72),
-    ("ORI024T6", "15 Oct 2029", 6.350, 100.40,  99.40, 6.22),
-    ("ORI025T3", "15 Feb 2027", 6.250, 100.35,  99.35, 5.76),
-    ("ORI025T6", "15 Feb 2030", 6.400,  99.75,  98.75, 6.48),
+    ("FR0087", "15 Feb 2031",  6.500,  99.25,  98.45, 6.68),
+    ("FR0088", "15 Jun 2036",  6.250,  95.85,  94.75, 6.83),
+    ("FR0089", "15 Aug 2051",  6.875,  99.55,  98.05, 6.91),
+    ("FR0090", "15 Apr 2027",  5.125,  99.05,  98.25, 6.23),
+    ("FR0091", "15 Apr 2032",  6.375,  98.45,  97.35, 6.70),
+    ("FR0092", "15 Jun 2042",  7.125, 102.50, 101.00, 6.86),
+    ("FR0093", "15 Jul 2037",  6.375,  96.25,  94.75, 6.86),
+    ("FR0095", "15 Aug 2028",  6.375,  99.80,  99.00, 6.47),
+    ("FR0096", "15 Feb 2033",  7.000, 101.75, 100.65, 6.67),
+    ("FR0097", "15 Jun 2043",  7.125, 102.60, 101.10, 6.86),
+    ("FR0098", "15 Jun 2038",  7.125, 102.50, 101.00, 6.82),
+    ("FR0100", "15 Feb 2034",  6.625,  99.30,  98.20, 6.74),
+    ("FR0101", "15 Apr 2029",  6.875, 101.10, 100.30, 6.45),
+    ("FR0102", "15 Jul 2054",  6.875,  99.60,  98.10, 6.91),
+    ("FR0103", "15 Jul 2035",  6.750,  99.60,  98.50, 6.81),
+    ("FR0104", "15 Jul 2030",  6.500,  99.40,  98.60, 6.67),
+    ("FR0106", "15 Aug 2040",  7.125, 102.90, 102.00, 6.80),
+    ("FR0107", "15 Aug 2045",  7.125, 103.35, 102.45, 6.81),
+    ("FR0108", "15 Apr 2036",  6.500,  98.70,  98.10, 6.68),
+    ("FR0109", "15 Mar 2031",  5.875,  97.15,  96.55, 6.57),
+    ("ORI023T3", "15 Jul 2026", 5.900, 100.25,  99.25, 4.07),
+    ("ORI023T6", "15 Jul 2029", 6.100,  99.10,  98.10, 6.42),
+    ("ORI024T3", "15 Oct 2026", 6.100, 100.25,  99.25, 5.45),
+    ("ORI024T6", "15 Oct 2029", 6.350,  99.80,  98.80, 6.42),
+    ("ORI025T3", "15 Feb 2027", 6.250, 100.10,  99.10, 5.80),
+    ("ORI025T6", "15 Feb 2030", 6.400,  99.50,  98.50, 6.53),
 ]
 
 
@@ -233,68 +240,105 @@ def snapshot_df() -> pd.DataFrame:
 def fetch_live() -> tuple:
     """
     Returns (df, error_string_or_None).
-    df contains only rows that were successfully read from BCA's HTML table.
-    Falls back to FR_ORI_SNAPSHOT on any error.
+    Robust column detection — handles BCA's exact headers:
+      "Obligasi Name" | "Due Date" | "Coupon Tier (% p.a.)" |
+      "Price Buy (%)" | "Price Sell (%)" | "Yield to Maturity/YTM (%)" | "Last Update"
+    Falls back to updated 24 May 2026 snapshot on any failure.
     """
-    try:
-        resp = requests.get(BOND_URL, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
-        tables = pd.read_html(io.StringIO(resp.text))
+    # ── Keyword map: any of these substrings → canonical column name ──────
+    COL_KEYWORDS = {
+        "name":       ["obligasi", "name"],
+        "due_date":   ["due", "maturity"],
+        "coupon":     ["coupon"],
+        "price_buy":  ["buy"],
+        "price_sell": ["sell"],
+        "ytm":        ["yield", "ytm"],
+        "last_update":["update", "last"],
+    }
 
+    def detect_col(header: str) -> str | None:
+        h = str(header).lower().replace("/", " ").replace("(", " ").replace(")", " ")
+        for canonical, keywords in COL_KEYWORDS.items():
+            if any(k in h for k in keywords):
+                return canonical
+        return None
+
+    try:
+        resp = requests.get(BOND_URL, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text), flavor="lxml")
+
+        # Find the right table — must have coupon AND at least one price column
         df = None
         for t in tables:
-            cols = [str(c).lower() for c in t.columns]
-            if any("coupon" in c or "price" in c for c in cols):
+            detected = [detect_col(c) for c in t.columns]
+            if "coupon" in detected and ("price_buy" in detected or "price_sell" in detected):
                 df = t
                 break
 
         if df is None:
-            return snapshot_df(), "No price table in page (JS-rendered). Using 22 May 2026 snapshot."
+            return snapshot_df(), "Bond table not found in page. Using 24 May 2026 snapshot."
 
-        # Normalise columns
+        # Rename columns using keyword detection
         rename = {}
-        for c in df.columns:
-            cl = str(c).lower()
-            if "obligasi" in cl or "name" in cl: rename[c] = "name"
-            elif "due"    in cl or "maturity" in cl: rename[c] = "due_date"
-            elif "coupon" in cl: rename[c] = "coupon"
-            elif "buy"    in cl: rename[c] = "price_buy"
-            elif "sell"   in cl: rename[c] = "price_sell"
-            elif "yield"  in cl or "ytm" in cl: rename[c] = "ytm"
-            elif "update" in cl: rename[c] = "last_update"
+        for orig_col in df.columns:
+            canonical = detect_col(orig_col)
+            if canonical:
+                rename[orig_col] = canonical
         df = df.rename(columns=rename)
-        keep = [c for c in df.columns
-                if c in ("name","due_date","coupon","price_buy","price_sell","ytm")]
+
+        # Keep only known columns
+        keep = [c for c in ("name","due_date","coupon","price_buy","price_sell","ytm","last_update")
+                if c in df.columns]
         df = df[keep].copy()
 
-        for col in ("coupon","price_buy","price_sell","ytm"):
+        # Parse all numeric columns
+        for col in ("coupon", "price_buy", "price_sell", "ytm"):
             if col in df.columns:
                 df[col] = df[col].astype(str).apply(parse_id_number)
 
-        # Ensure ytm column always exists (BCA live table may omit it)
+        # Guarantee ytm column exists
         if "ytm" not in df.columns:
             df["ytm"] = np.nan
 
-        df["code"] = (df["name"].astype(str)
-                      .str.extract(r"((?:FR|ORI)\w+)", expand=False)
-                      .fillna(df["name"].astype(str).str.strip().str[:12]))
+        # Extract bond code from name column
+        if "name" in df.columns:
+            df["code"] = (df["name"].astype(str)
+                          .str.extract(r"((?:FR|ORI|PBS|SR|SUN|INDON|INDOIS)\w+)", expand=False)
+                          .fillna(df["name"].astype(str).str.strip().str[:14]))
+        else:
+            return snapshot_df(), "Name column missing after parse. Using snapshot."
+
         df["type"]   = df["code"].apply(bond_type)
         df["source"] = "live"
 
-        # Drop rows where coupon or prices look malformed
-        df = df.dropna(subset=["coupon","price_buy","price_sell"])
-        df = df[df["coupon"].between(0.1, 30)]        # valid coupon range %
-        df = df[df["price_buy"].between(50, 200)]     # valid price range
+        # Sanity filters — drop malformed rows
+        df = df.dropna(subset=["coupon", "price_buy", "price_sell"])
+        df = df[df["coupon"].between(0.1, 30)]
+        df = df[df["price_buy"].between(50, 200)]
         df = df[df["price_sell"].between(50, 200)]
         df = df.reset_index(drop=True)
 
         if df.empty:
-            return snapshot_df(), "Fetched page but found no usable rows. Using snapshot."
+            return snapshot_df(), "No valid rows after sanity filter. Using snapshot."
 
         return df, None
 
+    except ImportError:
+        # lxml not installed, retry with html5lib
+        try:
+            resp = requests.get(BOND_URL, headers=HEADERS, timeout=20)
+            tables = pd.read_html(io.StringIO(resp.text), flavor="html5lib")
+            for t in tables:
+                detected = [detect_col(c) for c in t.columns]
+                if "coupon" in detected:
+                    return _parse_table(t, detect_col), None
+        except Exception:
+            pass
+        return snapshot_df(), "Parser library missing. pip install lxml. Using snapshot."
+
     except Exception as ex:
-        return snapshot_df(), str(ex)[:140]
+        return snapshot_df(), f"{type(ex).__name__}: {str(ex)[:120]}. Using 24 May 2026 snapshot."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -512,6 +556,10 @@ def main():
     if "refresh_counter" not in st.session_state:
         st.session_state.refresh_counter = 0
 
+    # ── Auto-refresh every 5 minutes (if streamlit-autorefresh is installed) ──
+    if HAS_AUTOREFRESH:
+        st_autorefresh(interval=300_000, key="bond_autorefresh")
+
     # ── Load live FR/ORI data ──────────────────────────────────────────────────
     df_live, fetch_err = fetch_live()
 
@@ -627,7 +675,7 @@ def main():
     <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap;align-items:center;">
       <span class="data-source-badge ds-live">🟢 LIVE — fetched from BCA today</span>
       <span class="data-source-badge ds-manual">🟡 MANUAL — entered via sidebar</span>
-      <span class="data-source-badge ds-none">📷 SNAPSHOT — 22 May 2026 (FR/ORI fallback)</span>
+      <span class="data-source-badge ds-none">📷 SNAPSHOT — 24 May 2026 (FR/ORI fallback)</span>
     </div>
     """, unsafe_allow_html=True)
 
